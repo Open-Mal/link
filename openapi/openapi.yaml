@@ -1,0 +1,298 @@
+openapi: 3.0.3
+info:
+  title: OpenMal Link API
+  version: 0.1.0
+  description: |
+    Applicant-facing Link session API used inside lender onboarding.
+    Powers institution picker, handoff to bank authorization, and return to lender.
+
+    Does not expose consumer banking dashboards. Session lifetime is minutes.
+  contact:
+    name: OpenMal
+    url: https://github.com/Open-Mal/link
+servers:
+  - url: https://link.openmal.io/v0
+  - url: https://sandbox.link.openmal.io/v0
+tags:
+  - name: Institutions
+  - name: LinkSessions
+  - name: Health
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Liveness
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+
+  /institutions:
+    get:
+      tags: [Institutions]
+      operationId: listInstitutions
+      summary: List linkable institutions for a jurisdiction profile
+      parameters:
+        - name: jurisdiction
+          in: query
+          schema:
+            type: string
+            enum: [AE_OPEN_FINANCE, CA_FDX, US_FDX]
+            default: AE_OPEN_FINANCE
+        - name: q
+          in: query
+          schema:
+            type: string
+            description: Search by name
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Institution"
+
+  /link/sessions:
+    post:
+      tags: [LinkSessions]
+      operationId: createLinkSession
+      summary: Create a Link session for an applicant (from Verify or Console)
+      security:
+        - LinkSessionSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateLinkSessionRequest"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkSession"
+
+  /link/sessions/{sessionId}:
+    get:
+      tags: [LinkSessions]
+      operationId: getLinkSession
+      summary: Get Link session state (for embed UI)
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkSession"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /link/sessions/{sessionId}/select-institution:
+    post:
+      tags: [LinkSessions]
+      operationId: selectInstitution
+      summary: Applicant selects institution; returns bank authorization URL / deep link
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [institutionId]
+              properties:
+                institutionId:
+                  type: string
+      responses:
+        "200":
+          description: Authorization handoff
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthorizationHandoff"
+
+  /link/sessions/{sessionId}/complete:
+    post:
+      tags: [LinkSessions]
+      operationId: completeLinkSession
+      summary: Complete session after bank callback (success or failure)
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompleteLinkSessionRequest"
+      responses:
+        "200":
+          description: Updated session + lender return URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LinkSession"
+
+components:
+  securitySchemes:
+    LinkSessionSecret:
+      type: apiKey
+      in: header
+      name: X-OpenMal-Link-Key
+      description: Server-to-server key used when Verify creates a session
+  parameters:
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    Institution:
+      type: object
+      required: [id, name, jurisdiction]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        jurisdiction:
+          type: string
+        logoUrl:
+          type: string
+          format: uri
+        authMethods:
+          type: array
+          items:
+            type: string
+            enum: [Redirect, AppToApp]
+    LinkSessionStatus:
+      type: string
+      enum:
+        - Created
+        - InstitutionSelected
+        - AwaitingBankAuthorization
+        - Authorized
+        - Failed
+        - Expired
+        - Cancelled
+    CreateLinkSessionRequest:
+      type: object
+      required: [tenantId, verificationId, redirectUri]
+      properties:
+        tenantId:
+          type: string
+        verificationId:
+          type: string
+          format: uuid
+          description: OpenMal Verify verification id
+        consentId:
+          type: string
+          format: uuid
+          description: Core consent id when already staged
+        redirectUri:
+          type: string
+          format: uri
+          description: Lender return URL
+        jurisdiction:
+          type: string
+          enum: [AE_OPEN_FINANCE, CA_FDX, US_FDX]
+        language:
+          type: string
+          example: en
+    AuthorizationHandoff:
+      type: object
+      required: [mode, authorizationUrl]
+      properties:
+        mode:
+          type: string
+          enum: [Redirect, AppToApp]
+        authorizationUrl:
+          type: string
+          format: uri
+        expiresAt:
+          type: string
+          format: date-time
+    CompleteLinkSessionRequest:
+      type: object
+      required: [outcome]
+      properties:
+        outcome:
+          type: string
+          enum: [Authorized, Failed, Cancelled]
+        errorCode:
+          type: string
+        bankCallbackPayload:
+          type: object
+          additionalProperties: true
+    LinkSession:
+      type: object
+      required: [id, status, tenantId, verificationId, redirectUri, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/LinkSessionStatus"
+        tenantId:
+          type: string
+        verificationId:
+          type: string
+          format: uuid
+        consentId:
+          type: string
+          format: uuid
+        institutionId:
+          type: string
+        redirectUri:
+          type: string
+          format: uri
+        embedUrl:
+          type: string
+          format: uri
+          description: URL to load in iframe / webview
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
